@@ -159,7 +159,8 @@ def main(usr_args):
 
     st_seed = 100000 * (1 + seed)
     suc_nums = []
-    test_num = 100
+    # allow lightweight smoke eval via override: --eval_episode_num N
+    test_num = int(usr_args.get("eval_episode_num", args.get("episode_num", 100)))
     topk = 1
 
     model = get_model(usr_args)
@@ -233,14 +234,12 @@ def eval_policy(task_name,
                 args["render_freq"] = render_freq
                 continue
             except Exception as e:
-                # stack_trace = traceback.format_exc()
-                # print(" -------------")
-                # print("Error: ", e)
-                # print(" -------------")
+                import traceback
                 TASK_ENV.close_env()
                 now_seed += 1
                 args["render_freq"] = render_freq
-                print("error occurs !")
+                print("error occurs !", repr(e))
+                traceback.print_exc()
                 continue
 
         if (not expert_check) or (TASK_ENV.plan_success and TASK_ENV.check_success()):

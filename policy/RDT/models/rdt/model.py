@@ -15,12 +15,14 @@ import torch
 import torch.nn as nn
 
 from pathlib import Path
-import sys, os
+import sys
+
 # get current workspace
 current_file = Path(__file__)
 sys.path.append(str(current_file.parent.parent))
 
-from rdt.blocks import (FinalLayer, RDTBlock, TimestepEmbedder, get_1d_sincos_pos_embed_from_grid,
+from rdt.blocks import (FinalLayer, RDTBlock, TimestepEmbedder,
+                        get_1d_sincos_pos_embed_from_grid,
                         get_multimodal_cond_pos_embed)
 
 
@@ -39,7 +41,8 @@ class RDT(nn.Module):
                  img_cond_len=4096,
                  lang_pos_embed_config=None,
                  img_pos_embed_config=None,
-                 dtype=torch.bfloat16):
+                 dtype=torch.bfloat16,
+                 loop_action_config=None):
         super().__init__()
         self.horizon = horizon
         self.hidden_size = hidden_size
@@ -62,7 +65,57 @@ class RDT(nn.Module):
 
         self.blocks = nn.ModuleList([RDTBlock(hidden_size, num_heads) for _ in range(depth)])
         self.final_layer = FinalLayer(hidden_size, output_dim)
+
+        self.loop_action = self._build_loop_action_config(loop_action_config)
         self.initialize_weights()
+
+    def _build_loop_action_config(self, loop_action_config):
+        cfg = loop_action_config or {}
+        depth = len(self.blocks)
+        enabled = bool(cfg.get("enabled", False))
+        num_loop_steps = max(1, int(cfg.get("num_loop_steps", 1)))
+        block_mode = cfg.get("block_mode", "middle")
+
+        start = cfg.get("loop_block_start")
+        end = cfg.get("loop_block_end")
+
+        if start is None or end is None:
+            if block_mode == "full":
+                start, end = 0, depth
+            elif block_mode == "tail":
+                start, end = depth // 2, depth
+            else:
+                start = depth // 3
+                end = depth - depth // 3
+
+        start = int(max(0, min(depth - 1, start)))
+        end = int(max(start + 1, min(depth, end)))
+
+        return {
+            "enabled": enabled,
+            "num_loop_steps": num_loop_steps,
+            "block_mode": block_mode,
+            "loop_block_start": start,
+            "loop_block_end": end,
+        }
+
+    def _apply_blocks(self, x, start_idx, end_idx, conds, masks):
+        for block_idx in range(start_idx, end_idx):
+            c, mask = conds[block_idx % 2], masks[block_idx % 2]
+            x = self.blocks[block_idx](x, c, mask)
+        return x
+
+    def _resolve_loop_steps(self, loop_steps_override=None):
+        if loop_steps_override is None:
+            return self.loop_action["num_loop_steps"]
+        return max(1, int(loop_steps_override))
+
+    def is_loop_enabled(self, loop_steps_override=None):
+        loop_steps = self._resolve_loop_steps(loop_steps_override)
+        # Allow explicit loop override to support anytime inference even when
+        # the saved config has loop disabled.
+        loop_flag = self.loop_action["enabled"] or (loop_steps_override is not None)
+        return loop_flag and loop_steps > 1
 
     def initialize_weights(self):
         # Initialize transformer layers:
@@ -75,13 +128,15 @@ class RDT(nn.Module):
         self.apply(_basic_init)
 
         # Initialize pos_embed by sin-cos embedding
-        x_pos_embed = get_multimodal_cond_pos_embed(embed_dim=self.hidden_size,
-                                                    mm_cond_lens=OrderedDict([
-                                                        ('timestep', 1),
-                                                        ('ctrl_freq', 1),
-                                                        ('state', 1),
-                                                        ('action', self.horizon),
-                                                    ]))
+        x_pos_embed = get_multimodal_cond_pos_embed(
+            embed_dim=self.hidden_size,
+            mm_cond_lens=OrderedDict([
+                ("timestep", 1),
+                ("ctrl_freq", 1),
+                ("state", 1),
+                ("action", self.horizon),
+            ]),
+        )
         self.x_pos_embed.data.copy_(torch.from_numpy(x_pos_embed).float().unsqueeze(0))
 
         if self.lang_pos_embed_config is None:
@@ -114,10 +169,19 @@ class RDT(nn.Module):
         # Move all the params to given data type:
         self.to(self.dtype)
 
-    def forward(self, x, freq, t, lang_c, img_c, lang_mask=None, img_mask=None):
+    def forward(self,
+                x,
+                freq,
+                t,
+                lang_c,
+                img_c,
+                lang_mask=None,
+                img_mask=None,
+                return_intermediate=False,
+                loop_steps_override=None):
         """
         Forward pass of RDT.
-        
+
         x: (B, T, D), state + action token sequence, T = horizon + 1,
             dimension D is assumed to be the same as the hidden size.
         freq: (B,), a scalar indicating control frequency.
@@ -142,15 +206,40 @@ class RDT(nn.Module):
         lang_c = lang_c + self.lang_cond_pos_embed[:, :lang_c.shape[1]]
         img_c = img_c + self.img_cond_pos_embed
 
-        # Forward pass
         conds = [lang_c, img_c]
         masks = [lang_mask, img_mask]
-        for i, block in enumerate(self.blocks):
-            c, mask = conds[i % 2], masks[i % 2]
-            x = block(x, c, mask)  # (B, T+1, D)
-        # Inject the language condition at the final layer
-        x = self.final_layer(x)  # (B, T+1, out_channels)
 
-        # Only preserve the action tokens
-        x = x[:, -self.horizon:]
-        return x
+        if not self.is_loop_enabled(loop_steps_override=loop_steps_override):
+            x = self._apply_blocks(x, 0, len(self.blocks), conds, masks)
+            x = self.final_layer(x)
+            x = x[:, -self.horizon:]
+            if return_intermediate:
+                return {
+                    "final_prediction": x,
+                    "intermediate_predictions": [x],
+                }
+            return x
+
+        loop_start = self.loop_action["loop_block_start"]
+        loop_end = self.loop_action["loop_block_end"]
+        loop_steps = self._resolve_loop_steps(loop_steps_override)
+
+        x = self._apply_blocks(x, 0, loop_start, conds, masks)
+        intermediate_predictions = []
+        loop_hidden = x
+
+        for _ in range(loop_steps):
+            loop_hidden = self._apply_blocks(loop_hidden, loop_start, loop_end, conds, masks)
+            post_hidden = self._apply_blocks(loop_hidden, loop_end, len(self.blocks), conds, masks)
+            pred = self.final_layer(post_hidden)
+            pred = pred[:, -self.horizon:]
+            intermediate_predictions.append(pred)
+
+        final_prediction = intermediate_predictions[-1]
+
+        if return_intermediate:
+            return {
+                "final_prediction": final_prediction,
+                "intermediate_predictions": intermediate_predictions,
+            }
+        return final_prediction

@@ -15,7 +15,6 @@ import transformers
 
 from data.filelock import FileLock
 from data.hdf5_vla_dataset import HDF5VLADataset
-from train.image_corrupt import image_corrupt
 
 
 def get_clean_item(chunk_dir):
@@ -348,6 +347,7 @@ class VLAConsumerDataset(Dataset):
                             image = transforms.ColorJitter(brightness=0.3, contrast=0.4, saturation=0.5,
                                                            hue=0.03)(image)
                         if aug_type != "color_only":
+                            from train.image_corrupt import image_corrupt
                             image = image_corrupt(image)
 
                     if self.image_aspect_ratio == "pad":

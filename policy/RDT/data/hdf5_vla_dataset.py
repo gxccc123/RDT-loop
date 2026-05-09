@@ -25,7 +25,7 @@ class HDF5VLADataset:
         self.DATASET_NAME = "agilex"
 
         self.file_paths = []
-        for root, _, files in os.walk(HDF5_DIR):
+        for root, _, files in os.walk(HDF5_DIR, followlinks=True):
             for filename in fnmatch.filter(files, "*.hdf5"):
                 file_path = os.path.join(root, filename)
                 self.file_paths.append(file_path)

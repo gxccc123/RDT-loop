@@ -150,7 +150,11 @@ def train(args, logger):
     # Load from a pretrained checkpoint
     if args.pretrained_model_name_or_path is not None and not os.path.isfile(args.pretrained_model_name_or_path):
         logger.info("Constructing model from pretrained checkpoint.")
-        rdt = RDTRunner.from_pretrained(args.pretrained_model_name_or_path)
+        rdt = RDTRunner.from_pretrained(
+            args.pretrained_model_name_or_path,
+            dtype=weight_dtype,
+            loop_action=config["model"].get("loop_action", None),
+        )
     else:
         logger.info("Constructing model from provided config.")
         # Calculate the image condition length
@@ -280,7 +284,7 @@ def train(args, logger):
         collate_fn=data_collator,
         num_workers=args.dataloader_num_workers,
         pin_memory=True,
-        persistent_workers=True,
+        persistent_workers=args.dataloader_num_workers > 0,
     )
     sample_dataloader = torch.utils.data.DataLoader(
         sample_dataset,
@@ -289,7 +293,7 @@ def train(args, logger):
         collate_fn=data_collator,
         num_workers=args.dataloader_num_workers,
         pin_memory=True,
-        persistent_workers=True,
+        persistent_workers=args.dataloader_num_workers > 0,
     )
 
     # Scheduler and math around the number of training steps.
@@ -444,7 +448,11 @@ def train(args, logger):
                     action_gt=actions,
                     action_mask=state_elem_mask,
                     ctrl_freqs=ctrl_freqs,
+                    global_step=global_step,
                 )
+                base_model = accelerator.unwrap_model(rdt)
+                if hasattr(base_model, "get_last_loss_breakdown"):
+                    loss_for_log = base_model.get_last_loss_breakdown()
 
                 accelerator.backward(loss)
                 if accelerator.sync_gradients:

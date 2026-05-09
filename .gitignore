@@ -28,3 +28,14 @@ envs/curobo/*
 
 /*.json*
 /*.txt
+# loop action local artifacts
+policy/RDT/logs/
+policy/RDT/*.log
+policy/RDT/*.tar.gz
+policy/RDT_code_only_*.tar.gz
+*.tar.gz
+*.log
+*.bak_*
+*.bak
+__pycache__/
+*.pyc

@@ -11,6 +11,25 @@ def encode_obs(observation):  # Post-Process Observation
     return observation
 
 
+def _resolve_pretrained_path(model_name, checkpoint_id):
+    # Compatibility:
+    # 1) legacy: model name -> policy/RDT/checkpoints/<name>/checkpoint-<id>/...pt
+    # 2) direct path: ckpt_setting is an existing file/dir (recommended for this project)
+    if model_name and os.path.exists(model_name):
+        return model_name
+
+    env_root = os.environ.get("RDT_CKPT_ROOT", "")
+    if env_root:
+        candidate = os.path.join(env_root, model_name)
+        if os.path.exists(candidate):
+            return candidate
+
+    return os.path.join(
+        parent_directory,
+        f"checkpoints/{model_name}/checkpoint-{checkpoint_id}/pytorch_model/mp_rank_00_model_states.pt",
+    )
+
+
 def get_model(usr_args):  # keep
     model_name = usr_args["ckpt_setting"]
     checkpoint_id = usr_args["checkpoint_id"]
@@ -19,11 +38,10 @@ def get_model(usr_args):  # keep
         usr_args["right_arm_dim"],
         usr_args["rdt_step"],
     )
+
+    pretrained_path = _resolve_pretrained_path(model_name, checkpoint_id)
     rdt = RDT(
-        os.path.join(
-            parent_directory,
-            f"checkpoints/{model_name}/checkpoint-{checkpoint_id}/pytorch_model/mp_rank_00_model_states.pt",
-        ),
+        pretrained_path,
         usr_args["task_name"],
         left_arm_dim,
         right_arm_dim,

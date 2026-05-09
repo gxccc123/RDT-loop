@@ -1,0 +1,16 @@
+model: loop4_ilsd_fresh_20260508_213221
+data_path: /data/xicheng/RoboTwin/policy/RDT/training_data/loop5tasks_mix_fresh_20260508_213221
+cuda_visible_device: '4'
+train_batch_size: 1
+sample_batch_size: 1
+max_train_steps: 1000
+checkpointing_period: 100
+sample_period: -1
+checkpoints_total_limit: 20
+learning_rate: 0.0001
+dataloader_num_workers: 0
+dataset_type: finetune
+state_noise_snr: 40
+gradient_accumulation_steps: 1
+checkpoint_path: /data/xicheng/rdt_assets/logs/robotwin_rdt_loop/fresh_restart/20260508_213221/loop4_ilsd
+pretrained_model_name_or_path: /data/xicheng/rdt_assets/models/rdt-170m
